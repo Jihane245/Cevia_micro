@@ -1,9 +1,4 @@
 namespace AuthService.Middleware;
-
-/// <summary>
-/// Réécriture du host pour que Keycloak soit accessible depuis Docker
-/// Le browser voit localhost:8080 mais ASP.NET doit appeler keycloak:8080
-/// </summary>
 public class HostRewritingHandler : DelegatingHandler
 {
     private readonly string _externalHost;
@@ -24,9 +19,7 @@ public class HostRewritingHandler : DelegatingHandler
         {
             var url = request.RequestUri.ToString();
             if (url.Contains(_externalHost))
-            {
                 request.RequestUri = new Uri(url.Replace(_externalHost, _internalHost));
-            }
         }
         return base.SendAsync(request, cancellationToken);
     }

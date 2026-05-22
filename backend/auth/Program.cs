@@ -1,6 +1,5 @@
 using AuthService.Data;
 using AuthService.Middleware;
-using AuthService.Models;
 using AuthService.Services;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
@@ -12,18 +11,17 @@ using System.Security.Claims;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// ─── DB ─────────────────────────────────────────────────────────────────────────
-
+// ─── DB COMMUNE ──────────────────────────────────────────────────────────────
+// Même DB "smartcv" que tous les autres services
+// Même connection string → même PostgreSQL → même table Users
 builder.Services.AddDbContext<AuthDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
 
-// ─── Services ────────────────────────────────────────────────────────────────────
-
-builder.Services.AddHttpClient<KeycloakAdminService>();
+// ─── Services ────────────────────────────────────────────────────────────────
+builder.Services.AddHttpClient();
 builder.Services.AddScoped<KeycloakAdminService>();
 
-// ─── Auth Keycloak ───────────────────────────────────────────────────────────────
-
+// ─── Auth Keycloak ───────────────────────────────────────────────────────────
 var keycloakConfig = builder.Configuration.GetSection("Keycloak");
 
 builder.Services.AddAuthentication(options =>
@@ -33,24 +31,27 @@ builder.Services.AddAuthentication(options =>
 })
 .AddCookie(options =>
 {
-    options.Cookie.SameSite    = SameSiteMode.Lax;
+    options.Cookie.Name         = "smartcv.auth";
+    options.Cookie.SameSite     = SameSiteMode.Lax;
     options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
-    options.Cookie.Name        = "smartcv.auth";
+    options.ExpireTimeSpan      = TimeSpan.FromHours(1);
 })
 .AddOpenIdConnect(OpenIdConnectDefaults.AuthenticationScheme, options =>
 {
-    options.BackchannelHttpHandler = new HostRewritingHandler("localhost:8080", "keycloak:8080");
-    options.Authority              = keycloakConfig["Authority"];
-    options.MetadataAddress        = keycloakConfig["MetadataAddress"];
-    options.ClientId               = keycloakConfig["ClientId"];
-    options.ClientSecret           = keycloakConfig["ClientSecret"];
-    options.ResponseType           = OpenIdConnectResponseType.Code;
-    options.SaveTokens             = true;
-    options.RequireHttpsMetadata   = false;
-    options.CallbackPath           = "/signin-oidc";
-    options.SignedOutCallbackPath  = "/signout-callback-oidc";
+    options.BackchannelHttpHandler =
+        new HostRewritingHandler("localhost:8080", "keycloak:8080");
+
+    options.Authority             = keycloakConfig["Authority"];
+    options.MetadataAddress       = keycloakConfig["MetadataAddress"];
+    options.ClientId              = keycloakConfig["ClientId"];
+    options.ClientSecret          = keycloakConfig["ClientSecret"];
+    options.ResponseType          = OpenIdConnectResponseType.Code;
+    options.SaveTokens            = true;
+    options.RequireHttpsMetadata  = false;
+    options.CallbackPath          = "/signin-oidc";
+    options.SignedOutCallbackPath = "/signout-callback-oidc";
     options.GetClaimsFromUserInfoEndpoint = true;
-    options.MapInboundClaims       = false;
+    options.MapInboundClaims      = false;
     options.PushedAuthorizationBehavior = PushedAuthorizationBehavior.Disable;
 
     options.Scope.Clear();
@@ -60,14 +61,14 @@ builder.Services.AddAuthentication(options =>
 
     options.TokenValidationParameters = new TokenValidationParameters
     {
-        ValidateIssuer    = false,
-        ValidIssuer       = keycloakConfig["Authority"],
-        ValidateAudience  = true,
-        ValidAudience     = keycloakConfig["ClientId"],
-        ValidateLifetime  = true,
-        ClockSkew         = TimeSpan.Zero,
-        NameClaimType     = "preferred_username",
-        RoleClaimType     = "roles"
+        ValidateIssuer   = false,
+        ValidIssuer      = keycloakConfig["Authority"],
+        ValidateAudience = true,
+        ValidAudience    = keycloakConfig["ClientId"],
+        ValidateLifetime = true,
+        ClockSkew        = TimeSpan.Zero,
+        NameClaimType    = "preferred_username",
+        RoleClaimType    = "roles"
     };
 
     options.Events = new OpenIdConnectEvents
@@ -83,12 +84,14 @@ builder.Services.AddAuthentication(options =>
             var user = await db.Users.FirstOrDefaultAsync(u => u.Email == email);
             if (user == null)
             {
-                db.Users.Add(new AuthUser
+                db.Users.Add(new User
                 {
-                    Email  = email,
-                    Nom    = ctx.Principal?.FindFirstValue("family_name") ?? "Unknown",
-                    Prenom = ctx.Principal?.FindFirstValue("given_name")  ?? "Unknown",
-                    Role   = "Candidat"
+                    Email        = email,
+                    Nom          = ctx.Principal?.FindFirstValue("family_name") ?? "Unknown",
+                    Prenom       = ctx.Principal?.FindFirstValue("given_name")  ?? "Unknown",
+                    PasswordHash = Guid.NewGuid().ToString(),
+                    Role         = RoleUtilisateur.Candidat,
+                    IsActif      = true
                 });
                 await db.SaveChangesAsync();
             }
@@ -105,7 +108,7 @@ builder.Services.AddAuthentication(options =>
         OnRemoteFailure = ctx =>
         {
             ctx.Response.Redirect("/api/auth/error?message=" +
-                Uri.EscapeDataString(ctx.Failure?.Message ?? "unknown"));
+                Uri.EscapeDataString(ctx.Failure?.Message ?? "Erreur inconnue"));
             ctx.HandleResponse();
             return Task.CompletedTask;
         }
@@ -117,8 +120,6 @@ builder.Services.AddAuthorization(options =>
     options.AddPolicy("Admin", policy => policy.RequireRole("admin"));
     options.AddPolicy("User",  policy => policy.RequireRole("user", "admin"));
 });
-
-// ─── CORS ────────────────────────────────────────────────────────────────────────
 
 builder.Services.AddCors(options =>
 {
@@ -135,23 +136,11 @@ builder.Services.AddCors(options =>
     });
 });
 
-// ─── Swagger / Scalar ────────────────────────────────────────────────────────────
-
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddOpenApi();
 
 var app = builder.Build();
-
-// ─── Migrations auto au démarrage ────────────────────────────────────────────────
-
-using (var scope = app.Services.CreateScope())
-{
-    var db = scope.ServiceProvider.GetRequiredService<AuthDbContext>();
-    db.Database.Migrate();
-}
-
-// ─── Pipeline ────────────────────────────────────────────────────────────────────
 
 if (app.Environment.IsDevelopment())
 {
@@ -163,6 +152,6 @@ app.UseCors();
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
-app.MapGet("/", () => Results.Ok("Auth Service running"));
+app.MapGet("/", () => Results.Ok(new { service = "Auth Service", status = "running" }));
 
 app.Run();

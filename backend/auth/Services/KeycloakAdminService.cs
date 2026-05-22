@@ -2,22 +2,23 @@ using System.Text;
 using System.Text.Json;
 
 namespace AuthService.Services;
-
 public class KeycloakAdminService
 {
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IConfiguration _config;
 
-    public KeycloakAdminService(IHttpClientFactory httpClientFactory, IConfiguration config)
+    public KeycloakAdminService(
+        IHttpClientFactory httpClientFactory,
+        IConfiguration config)
     {
         _httpClientFactory = httpClientFactory;
         _config            = config;
     }
 
+    // Obtenir un token admin Keycloak pour faire des opérations d'administration
     private async Task<string?> GetAdminTokenAsync()
     {
-        var client = _httpClientFactory.CreateClient();
-
+        var client        = _httpClientFactory.CreateClient();
         var keycloakBase  = _config["Keycloak:AdminBase"] ?? "http://keycloak:8080";
         var adminUser     = _config["Keycloak:AdminUsername"] ?? "admin";
         var adminPassword = _config["Keycloak:AdminPassword"] ?? "admin";
@@ -41,6 +42,7 @@ public class KeycloakAdminService
         return token.GetProperty("access_token").GetString();
     }
 
+    // Envoyer email de réinitialisation mot de passe
     public async Task<bool> SendUpdatePasswordEmailAsync(string email)
     {
         var adminToken = await GetAdminTokenAsync();
@@ -53,32 +55,30 @@ public class KeycloakAdminService
         client.DefaultRequestHeaders.Authorization =
             new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", adminToken);
 
-        // Chercher l'user par email
+        // 1. Chercher l'user par email
         var searchResp = await client.GetAsync(
             $"{keycloakBase}/admin/realms/{realm}/users?email={Uri.EscapeDataString(email)}");
-
-        if (!searchResp.IsSuccessStatusCode) return false;
+        if (!searchResp.IsSuccessStatusCode) return true; // sécurité
 
         var usersJson = await searchResp.Content.ReadAsStringAsync();
         var users     = JsonSerializer.Deserialize<JsonElement[]>(usersJson);
-
-        if (users == null || users.Length == 0) return true; // sécurité : pas de message d'erreur
+        if (users == null || users.Length == 0) return true; // sécurité
 
         var userId = users[0].GetProperty("id").GetString();
 
-        // Envoyer email de reset
+        // 2. Envoyer l'email de reset
         var actionBody = new StringContent(
             JsonSerializer.Serialize(new[] { "UPDATE_PASSWORD" }),
-            Encoding.UTF8,
-            "application/json");
+            Encoding.UTF8, "application/json");
 
-        var actionResp = await client.PutAsync(
+        var resp = await client.PutAsync(
             $"{keycloakBase}/admin/realms/{realm}/users/{userId}/execute-actions-email",
             actionBody);
 
-        return actionResp.IsSuccessStatusCode;
+        return resp.IsSuccessStatusCode;
     }
 
+    // Activer / désactiver un compte dans Keycloak
     public async Task<bool> SetUserEnabledAsync(string email, bool enabled)
     {
         var adminToken = await GetAdminTokenAsync();
@@ -93,24 +93,23 @@ public class KeycloakAdminService
 
         var searchResp = await client.GetAsync(
             $"{keycloakBase}/admin/realms/{realm}/users?email={Uri.EscapeDataString(email)}");
-
         if (!searchResp.IsSuccessStatusCode) return false;
 
-        var usersJson = await searchResp.Content.ReadAsStringAsync();
-        var users     = JsonSerializer.Deserialize<JsonElement[]>(usersJson);
-
+        var users  = JsonSerializer.Deserialize<JsonElement[]>(
+            await searchResp.Content.ReadAsStringAsync());
         if (users == null || users.Length == 0) return false;
 
-        var userId   = users[0].GetProperty("id").GetString();
-        var bodyJson = JsonSerializer.Serialize(new { enabled });
+        var userId = users[0].GetProperty("id").GetString();
+        var body   = new StringContent(
+            JsonSerializer.Serialize(new { enabled }),
+            Encoding.UTF8, "application/json");
 
-        var updateResp = await client.PutAsync(
-            $"{keycloakBase}/admin/realms/{realm}/users/{userId}",
-            new StringContent(bodyJson, Encoding.UTF8, "application/json"));
-
-        return updateResp.IsSuccessStatusCode;
+        var resp = await client.PutAsync(
+            $"{keycloakBase}/admin/realms/{realm}/users/{userId}", body);
+        return resp.IsSuccessStatusCode;
     }
 
+    // Supprimer un user de Keycloak
     public async Task<bool> DeleteUserAsync(string email)
     {
         var adminToken = await GetAdminTokenAsync();
@@ -125,18 +124,15 @@ public class KeycloakAdminService
 
         var searchResp = await client.GetAsync(
             $"{keycloakBase}/admin/realms/{realm}/users?email={Uri.EscapeDataString(email)}");
-
         if (!searchResp.IsSuccessStatusCode) return false;
 
-        var usersJson = await searchResp.Content.ReadAsStringAsync();
-        var users     = JsonSerializer.Deserialize<JsonElement[]>(usersJson);
-
+        var users = JsonSerializer.Deserialize<JsonElement[]>(
+            await searchResp.Content.ReadAsStringAsync());
         if (users == null || users.Length == 0) return false;
 
-        var userId     = users[0].GetProperty("id").GetString();
-        var deleteResp = await client.DeleteAsync(
+        var userId = users[0].GetProperty("id").GetString();
+        var resp   = await client.DeleteAsync(
             $"{keycloakBase}/admin/realms/{realm}/users/{userId}");
-
-        return deleteResp.IsSuccessStatusCode;
+        return resp.IsSuccessStatusCode;
     }
 }
